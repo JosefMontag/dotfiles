@@ -1,0 +1,978 @@
+#!/usr/bin/env python3
+"""Keep OpenCode sessions continuous across machines.
+
+Each machine keeps its own database. This publishes changed transcripts as
+JSON into a Drive folder and imports a newer transcript of the same session
+ID from other machines. Opening that session continues it; it does not
+create a second copy.
+
+The live SQLite file is never shared. A leftover opencode.db in the Drive
+folder is only read, from a copy, so a machine that has not switched yet
+still contributes its sessions.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+SYNC_PARENT = Path(
+    os.environ.get("OPENCODE_SESSION_SYNC_PARENT", "/home/jm/GD/4SYNCFILES/opencode")
+)
+SYNC_DIR = Path(os.environ.get("OPENCODE_SESSION_SYNC_DIR", str(SYNC_PARENT / "sessions")))
+BRIDGE_DB = Path(
+    os.environ.get("OPENCODE_SESSION_SYNC_BRIDGE_DB", str(SYNC_PARENT / "opencode.db"))
+)
+STATE_DIR = Path.home() / ".local/state/opencode"
+STATE_PATH = STATE_DIR / "session-sync-state.json"
+LOCK_PATH = STATE_DIR / "session-sync.lock"
+LOG_PATH = STATE_DIR / "session-sync.log"
+BACKUP_DIR = STATE_DIR / "session-sync-backup"
+DEFERRED_DIR = STATE_DIR / "session-sync-deferred"
+INTERVAL = 60
+BRIDGE_PORT_START = 41731
+
+STOP = False
+
+
+def log(message: str) -> None:
+    line = time.strftime("%Y-%m-%d %H:%M:%S ") + message
+    print(line, file=sys.stderr, flush=True)
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        with LOG_PATH.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+        if LOG_PATH.stat().st_size > 200_000:
+            text = LOG_PATH.read_text(encoding="utf-8", errors="replace")
+            LOG_PATH.write_text(text[-120_000:], encoding="utf-8")
+            os.chmod(LOG_PATH, 0o600)
+    except OSError:
+        pass
+
+
+def host_id(state: dict) -> str:
+    stored = state.get("host")
+    if isinstance(stored, str) and stored:
+        return stored
+    raw = os.uname().nodename.split(".")[0] or "machine"
+    cleaned = "".join(ch if ch.isalnum() or ch in "._-" else "-" for ch in raw)
+    return cleaned or "machine"
+
+
+def load_state() -> dict:
+    if not STATE_PATH.exists():
+        return {"sessions": {}}
+    try:
+        data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        log(f"state file unreadable, starting fresh: {exc}")
+        return {"sessions": {}}
+    data.setdefault("sessions", {})
+    return data
+
+
+def save_state(state: dict) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    temporary = STATE_PATH.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, STATE_PATH)
+
+
+def service_env() -> dict:
+    try:
+        completed = subprocess.run(
+            ["opencode", "service", "get", "env"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log(f"could not read service env: {exc}")
+        return {}
+    text = completed.stdout.strip()
+    if not text:
+        return {}
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def debug_db_path(extra_env: dict | None = None) -> Path | None:
+    env = os.environ.copy()
+    env.pop("OPENCODE_DB", None)
+    if extra_env:
+        env.update(extra_env)
+    try:
+        completed = subprocess.run(
+            ["opencode", "debug", "paths", "db"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=env,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    text = completed.stdout.strip()
+    return Path(text) if text else None
+
+
+def same_file(left: Path, right: Path) -> bool:
+    try:
+        return left.resolve() == right.resolve()
+    except OSError:
+        return str(left) == str(right)
+
+
+def service_url() -> str | None:
+    try:
+        completed = subprocess.run(
+            ["opencode", "service", "status"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    for line in completed.stdout.splitlines():
+        line = line.strip()
+        if line.startswith("http://") or line.startswith("https://"):
+            return line
+    return None
+
+
+def ensure_service() -> str:
+    url = service_url()
+    if url:
+        return url
+    log("starting OpenCode service")
+    subprocess.run(["opencode", "service", "start"], check=False, timeout=60)
+    for _ in range(20):
+        url = service_url()
+        if url:
+            return url
+        time.sleep(0.5)
+    raise RuntimeError("OpenCode service is not running")
+
+
+def service_password() -> str:
+    path = Path.home() / ".config/opencode/service.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    password = data.get("password")
+    if not password:
+        raise RuntimeError("OpenCode service has no password")
+    return password
+
+
+class Api:
+    def __init__(self, base: str, password: str):
+        self.base = base.rstrip("/")
+        token = base64.b64encode(f"opencode:{password}".encode()).decode()
+        self.authorization = f"Basic {token}"
+
+    def request(self, method: str, path: str, body: dict | None = None, timeout: int = 180):
+        url = self.base + path
+        data = None
+        headers = {"Authorization": self.authorization}
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                raw = response.read()
+                status = response.status
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:400]
+            raise RuntimeError(f"{method} {path} -> {exc.code} {detail}") from exc
+        if not raw:
+            return status, None
+        return status, json.loads(raw)
+
+    def list_sessions(self) -> list[dict]:
+        sessions = []
+        seen = set()
+        cursor = None
+        while True:
+            path = "/api/session?limit=100"
+            if cursor:
+                path += "&cursor=" + urllib.parse.quote(cursor)
+            _, payload = self.request("GET", path, timeout=60)
+            page = payload.get("data") or []
+            if not page:
+                break
+            for session in page:
+                if session["id"] not in seen:
+                    seen.add(session["id"])
+                    sessions.append(session)
+            cursor = (payload.get("cursor") or {}).get("next")
+            if not cursor or len(page) < 100:
+                break
+        return sessions
+
+    def active_ids(self) -> set[str]:
+        try:
+            _, payload = self.request("GET", "/api/session/active", timeout=30)
+        except RuntimeError as exc:
+            log(f"could not list active sessions: {exc}")
+            return set()
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if isinstance(data, dict):
+            return set(data)
+        return set()
+
+    def export_session(self, session_id: str) -> dict:
+        _, payload = self.request(
+            "GET",
+            f"/api/experimental/session/{urllib.parse.quote(session_id)}/export",
+            timeout=180,
+        )
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict) or "info" not in data or "messages" not in data:
+            raise RuntimeError(f"export of {session_id} had an unexpected shape")
+        return data
+
+    def import_transcript(self, transcript: dict) -> None:
+        info = transcript["info"]
+        location = info.get("location") or {}
+        directory = location.get("directory")
+        if not directory:
+            raise RuntimeError(f"session {info.get('id')} has no directory")
+        body = {
+            "info": info,
+            "messages": transcript["messages"],
+            "location": {"directory": directory},
+        }
+        self.request("POST", "/api/experimental/session/import", body, timeout=180)
+
+    def delete_session(self, session_id: str) -> None:
+        try:
+            self.request("DELETE", f"/api/session/{urllib.parse.quote(session_id)}", timeout=60)
+        except RuntimeError as exc:
+            if "404" in str(exc):
+                return
+            raise
+
+
+def message_ids(transcript: dict) -> list[str]:
+    return [message["id"] for message in transcript.get("messages") or [] if message.get("id")]
+
+
+def relation(local_ids: list[str], remote_ids: list[str]) -> str:
+    local, remote = set(local_ids), set(remote_ids)
+    if local == remote:
+        return "same"
+    if local < remote:
+        return "remote-newer"
+    if remote < local:
+        return "local-newer"
+    return "diverged"
+
+
+def transcript_time(transcript: dict) -> float:
+    return float((transcript.get("info") or {}).get("time", {}).get("updated") or 0)
+
+
+def atomic_write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = STATE_DIR / "session-sync-tmp" / (path.name + ".tmp")
+    temporary.parent.mkdir(parents=True, exist_ok=True)
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def db_message_ids(db_path: Path) -> dict[str, list[str]]:
+    if not db_path.exists():
+        return {}
+    uri = f"file:{db_path}?mode=ro"
+    connection = sqlite3.connect(uri, uri=True)
+    try:
+        rows = connection.execute(
+            "SELECT session_id, id FROM session_message ORDER BY session_id, seq, id"
+        )
+        grouped: dict[str, list[str]] = {}
+        for session_id, message_id in rows:
+            grouped.setdefault(session_id, []).append(message_id)
+        return grouped
+    finally:
+        connection.close()
+
+
+def children_of(sessions: list[dict]) -> dict[str, list[str]]:
+    grouped: dict[str, list[str]] = {}
+    for session in sessions:
+        parent = session.get("parentID")
+        if parent:
+            grouped.setdefault(parent, []).append(session["id"])
+    return grouped
+
+
+def descendants(session_id: str, children: dict[str, list[str]]) -> list[str]:
+    found = []
+    for child in children.get(session_id, []):
+        found.append(child)
+        found.extend(descendants(child, children))
+    return found
+
+
+def remember(state: dict, session_id: str, ids: list[str], published: bool) -> None:
+    state["sessions"][session_id] = {"message_ids": ids, "published": published}
+
+
+def scrub_shared_db_setting() -> None:
+    targets = [
+        Path.home() / ".zshenv",
+        Path.home() / ".zprofile",
+        Path.home() / ".zshrc",
+        Path.home() / ".profile",
+        Path.home() / ".xinitrc",
+        Path.home() / ".pam_environment",
+    ]
+    env_dir = Path.home() / ".config/environment.d"
+    if env_dir.is_dir():
+        targets.extend(env_dir.glob("*.conf"))
+    marker = str(BRIDGE_DB)
+    for path in targets:
+        if not path.is_file():
+            continue
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+        kept = []
+        removed = False
+        for line in lines:
+            stripped = line.strip()
+            if "OPENCODE_DB" in stripped and (marker in stripped or "4SYNCFILES/opencode" in stripped):
+                removed = True
+                continue
+            kept.append(line)
+        if removed:
+            path.write_text("".join(kept), encoding="utf-8")
+            log(f"removed OPENCODE_DB from {path}")
+    subprocess.run(
+        ["systemctl", "--user", "unset-environment", "OPENCODE_DB"],
+        check=False,
+        timeout=20,
+    )
+    subprocess.run(
+        ["opencode", "service", "unset", "env", "OPENCODE_DB"],
+        check=False,
+        timeout=30,
+    )
+
+
+def backup_sqlite(source: Path, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists():
+        destination.unlink()
+    source_uri = f"file:{source}?mode=ro"
+    src = sqlite3.connect(source_uri, uri=True)
+    dst = sqlite3.connect(destination)
+    try:
+        src.backup(dst)
+        check = dst.execute("PRAGMA integrity_check").fetchone()
+        if not check or check[0] != "ok":
+            raise RuntimeError(f"integrity check failed for {source}")
+    finally:
+        src.close()
+        dst.close()
+
+
+def detach_shared_database() -> bool:
+    """Move a machine off the shared SQLite file and onto the normal local one."""
+    configured = service_env().get("OPENCODE_DB")
+    if not configured:
+        return False
+    configured_path = Path(os.path.expanduser(str(configured)))
+    if not same_file(configured_path, BRIDGE_DB) and "4SYNCFILES/opencode/opencode.db" not in str(configured_path):
+        log(f"OPENCODE_DB is set to {configured_path}, leaving it alone")
+        return False
+    if not configured_path.exists():
+        log(f"OPENCODE_DB points at missing {configured_path}; unsetting it")
+        scrub_shared_db_setting()
+        return True
+
+    local_db = debug_db_path()
+    if local_db is None:
+        raise RuntimeError("could not resolve the local database path")
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    quarantine = local_db.parent / f"backup-before-session-sync-{stamp}"
+    quarantine.mkdir(parents=True, exist_ok=True)
+    log(f"detaching shared database; local backup goes to {quarantine}")
+    subprocess.run(["opencode", "service", "stop"], check=False, timeout=60)
+    time.sleep(1)
+    for suffix in ("", "-wal", "-shm"):
+        current = Path(str(local_db) + suffix)
+        if current.exists():
+            shutil.move(str(current), quarantine / current.name)
+    try:
+        backup_sqlite(configured_path, local_db)
+    except Exception:
+        log("could not copy the shared database; restoring the previous local files")
+        for item in quarantine.iterdir():
+            shutil.move(str(item), local_db.parent / item.name)
+        subprocess.run(["opencode", "service", "start"], check=False, timeout=60)
+        raise
+    scrub_shared_db_setting()
+    subprocess.run(["opencode", "service", "start"], check=False, timeout=60)
+    log(f"OpenCode now uses {local_db}")
+    return True
+
+
+def publish(api: Api, state: dict, db_path: Path) -> int:
+    if not SYNC_DIR.parent.exists():
+        log(f"sync folder is not available: {SYNC_DIR.parent}")
+        return 0
+    recorded = state["sessions"]
+    ids_by_session = db_message_ids(db_path)
+    published = 0
+    host = host_id(state)
+    for session in api.list_sessions():
+        session_id = session["id"]
+        current_ids = ids_by_session.get(session_id, [])
+        previous = recorded.get(session_id) or {}
+        if previous.get("message_ids") == current_ids and previous.get("published"):
+            continue
+        if previous.get("message_ids") == current_ids and not previous.get("published"):
+            # Imported, and nothing local has been added. Do not echo it back.
+            continue
+        try:
+            transcript = api.export_session(session_id)
+        except RuntimeError as exc:
+            log(f"export failed for {session_id}: {exc}")
+            continue
+        exported_ids = message_ids(transcript)
+        if previous.get("message_ids") == exported_ids:
+            remember(state, session_id, current_ids, previous.get("published", False))
+            continue
+        destination = SYNC_DIR / host / f"{session_id}.json"
+        atomic_write_json(destination, transcript)
+        remember(state, session_id, exported_ids, True)
+        published += 1
+        title = (transcript.get("info") or {}).get("title") or session_id
+        log(f"published {title}")
+    return published
+
+
+def load_deferred() -> dict[str, dict]:
+    if not DEFERRED_DIR.is_dir():
+        return {}
+    found = {}
+    for path in DEFERRED_DIR.glob("ses_*.json"):
+        try:
+            transcript = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        info = transcript.get("info") if isinstance(transcript, dict) else None
+        if isinstance(info, dict) and info.get("id"):
+            found[info["id"]] = transcript
+    return found
+
+
+def load_remote_transcripts(state: dict) -> dict[str, dict]:
+    if not SYNC_DIR.is_dir():
+        return {}
+    host = host_id(state)
+    best: dict[str, dict] = {}
+    for host_dir in SYNC_DIR.iterdir():
+        if not host_dir.is_dir() or host_dir.name.startswith(".") or host_dir.name == host:
+            continue
+        for path in host_dir.glob("ses_*.json"):
+            name = path.name.lower()
+            if "conflict" in name or name.endswith(".tmp") or ".insync" in name:
+                continue
+            try:
+                transcript = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                log(f"skipping unreadable {path.name}: {exc}")
+                continue
+            info = transcript.get("info") if isinstance(transcript, dict) else None
+            if not isinstance(info, dict) or not info.get("id"):
+                continue
+            session_id = info["id"]
+            current = best.get(session_id)
+            if current is None or transcript_time(transcript) >= transcript_time(current):
+                best[session_id] = transcript
+    return best
+
+
+def ordered_transcripts(transcripts: dict[str, dict]) -> list[dict]:
+    pending = dict(transcripts)
+    ordered = []
+    while pending:
+        progressed = False
+        for session_id, transcript in list(pending.items()):
+            parent = (transcript.get("info") or {}).get("parentID")
+            if not parent or parent not in pending:
+                ordered.append(transcript)
+                del pending[session_id]
+                progressed = True
+        if not progressed:
+            ordered.extend(pending.values())
+            break
+    return ordered
+
+
+def busy_ids(api: Api, sessions: list[dict]) -> set[str]:
+    active = api.active_ids()
+    children = children_of(sessions)
+    blocked = set(active)
+    for session_id in list(active):
+        blocked.update(descendants(session_id, children))
+        parent = next((item.get("parentID") for item in sessions if item["id"] == session_id), None)
+        while parent:
+            blocked.add(parent)
+            parent = next((item.get("parentID") for item in sessions if item["id"] == parent), None)
+    return blocked
+
+
+def backup_transcript(api: Api, session_id: str) -> None:
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    transcript = api.export_session(session_id)
+    path = BACKUP_DIR / f"{session_id}.json"
+    path.write_text(json.dumps(transcript), encoding="utf-8")
+    os.chmod(path, 0o600)
+
+
+def restore_backup(api: Api, session_id: str) -> None:
+    path = BACKUP_DIR / f"{session_id}.json"
+    if not path.exists():
+        return
+    transcript = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        api.import_transcript(transcript)
+    except RuntimeError as exc:
+        log(f"could not restore backup of {session_id}: {exc}")
+        return
+    path.unlink(missing_ok=True)
+
+
+def recover_orphaned_backups(api: Api, known_ids: set[str]) -> None:
+    if not BACKUP_DIR.is_dir():
+        return
+    for path in BACKUP_DIR.glob("ses_*.json"):
+        session_id = path.name[: -len(".json")]
+        if session_id in known_ids:
+            path.unlink(missing_ok=True)
+            continue
+        log(f"restoring interrupted import of {session_id}")
+        restore_backup(api, session_id)
+
+
+def import_transcripts(
+    api: Api,
+    state: dict,
+    transcripts: dict[str, dict],
+    sessions: list[dict],
+    reason: str,
+    known_ids: dict[str, list[str]] | None = None,
+) -> int:
+    if not transcripts:
+        return 0
+    by_id = {session["id"]: session for session in sessions}
+    ids_by_session = {}
+    for session_id in by_id:
+        recorded = (state["sessions"].get(session_id) or {}).get("message_ids")
+        if recorded:
+            ids_by_session[session_id] = recorded
+        elif known_ids and session_id in known_ids:
+            ids_by_session[session_id] = known_ids[session_id]
+        else:
+            ids_by_session[session_id] = []
+    # Prefer the database projection when we have not recorded the session yet.
+    blocked = busy_ids(api, sessions)
+    chosen = {}
+    for session_id, transcript in transcripts.items():
+        remote_ids = message_ids(transcript)
+        local_ids = ids_by_session.get(session_id) or []
+        if session_id not in by_id:
+            how = "remote-newer"
+        else:
+            how = relation(local_ids, remote_ids)
+        if how == "same" or how == "local-newer":
+            continue
+        if how == "diverged" and transcript_time(transcript) < transcript_time({"info": {"time": {"updated": (by_id.get(session_id) or {}).get("time", {}).get("updated", 0)}}}):
+            log(f"keeping local divergent session {session_id}")
+            continue
+        directory = ((transcript.get("info") or {}).get("location") or {}).get("directory")
+        if not directory or not Path(directory).is_dir():
+            DEFERRED_DIR.mkdir(parents=True, exist_ok=True)
+            deferred = DEFERRED_DIR / f"{session_id}.json"
+            fresh = not deferred.exists()
+            deferred.write_text(json.dumps(transcript), encoding="utf-8")
+            os.chmod(deferred, 0o600)
+            if fresh:
+                log(f"not importing {session_id} yet; folder is not on this machine: {directory}")
+            continue
+        if session_id in blocked or any(child in blocked for child in descendants(session_id, children_of(sessions))):
+            log(f"not replacing running session {session_id}")
+            continue
+        chosen[session_id] = transcript
+
+    imported = 0
+    replaced_roots = set(chosen)
+    for transcript in ordered_transcripts(chosen):
+        info = transcript["info"]
+        session_id = info["id"]
+        title = info.get("title") or session_id
+        parent = info.get("parentID")
+        if parent and parent not in by_id and parent not in chosen:
+            log(f"not importing {session_id}; parent {parent} is not here yet")
+            continue
+        tree = [session_id, *descendants(session_id, children_of(sessions))] if session_id in by_id else []
+        try:
+            for member in tree:
+                backup_transcript(api, member)
+            if session_id in by_id:
+                api.delete_session(session_id)
+            api.import_transcript(transcript)
+        except RuntimeError as exc:
+            log(f"import failed for {title}: {exc}")
+            for member in tree:
+                restore_backup(api, member)
+            continue
+        remember(state, session_id, message_ids(transcript), False)
+        by_id[session_id] = info
+        imported += 1
+        log(f"imported {title} ({reason})")
+        (BACKUP_DIR / f"{session_id}.json").unlink(missing_ok=True)
+        (DEFERRED_DIR / f"{session_id}.json").unlink(missing_ok=True)
+        for member in tree:
+            if member == session_id or member in replaced_roots:
+                continue
+            restore_backup(api, member)
+            backup = BACKUP_DIR / f"{member}.json"
+            if backup.exists():
+                restored = json.loads(backup.read_text(encoding="utf-8"))
+                remember(state, member, message_ids(restored), False)
+    return imported
+
+
+def wait_for_server(url: str, password: str, timeout: int = 90) -> bool:
+    api = Api(url, password)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if STOP:
+            return False
+        try:
+            api.request("GET", "/api/info", timeout=5)
+            return True
+        except Exception:
+            time.sleep(0.5)
+    return False
+
+
+def bridge_transcripts(state: dict) -> dict[str, dict]:
+    if not BRIDGE_DB.exists() or same_file(BRIDGE_DB, debug_db_path() or Path("/nonexistent")):
+        return {}
+    signature = None
+    try:
+        stat = BRIDGE_DB.stat()
+        signature = f"{stat.st_mtime_ns}:{stat.st_size}"
+    except OSError as exc:
+        log(f"could not stat bridge database: {exc}")
+        return {}
+    pending = state.get("bridge_pending") or []
+    if signature == state.get("bridge_signature") and not pending:
+        return {}
+
+    work = STATE_DIR / "session-sync-bridge"
+    if work.exists():
+        shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    copy_path = work / "opencode.db"
+    try:
+        backup_sqlite(BRIDGE_DB, copy_path)
+    except Exception as exc:
+        log(f"bridge database is not readable yet: {exc}")
+        return {}
+
+    connection = sqlite3.connect(f"file:{copy_path}?mode=ro", uri=True)
+    try:
+        rows = list(connection.execute("SELECT id, time_updated FROM session_v2"))
+    except sqlite3.Error as exc:
+        log(f"bridge database has no sessions table: {exc}")
+        return {}
+    finally:
+        connection.close()
+    if not rows:
+        state["bridge_signature"] = signature
+        state["bridge_pending"] = []
+        return {}
+
+    password = base64.b64encode(os.urandom(18)).decode()
+    port = BRIDGE_PORT_START
+    url = f"http://127.0.0.1:{port}"
+    env = os.environ.copy()
+    env.pop("OPENCODE_DB", None)
+    env.update(
+        {
+            "OPENCODE_DB": str(copy_path),
+            "OPENCODE_PASSWORD": password,
+            "XDG_DATA_HOME": str(work / "data"),
+            "XDG_STATE_HOME": str(work / "state"),
+            "XDG_CACHE_HOME": str(work / "cache"),
+            "XDG_CONFIG_HOME": str(work / "config"),
+            "HOME": str(Path.home()),
+        }
+    )
+    log(f"reading {len(rows)} sessions from the old shared database")
+    process = subprocess.Popen(
+        ["opencode", "serve", "--hostname", "127.0.0.1", "--port", str(port)],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    transcripts = {}
+    failed = []
+    try:
+        if not wait_for_server(url, password):
+            log("could not open a private copy of the old shared database")
+            failed = [row[0] for row in rows]
+            return {}
+        api = Api(url, password)
+        known = state["sessions"]
+        for session_id, _updated in rows:
+            previous = (known.get(session_id) or {}).get("message_ids")
+            if previous and session_id not in pending and signature == state.get("bridge_signature"):
+                continue
+            try:
+                transcript = api.export_session(session_id)
+            except RuntimeError as exc:
+                log(f"could not read {session_id} from the old database: {exc}")
+                failed.append(session_id)
+                continue
+            if previous and relation(previous, message_ids(transcript)) in {"same", "local-newer"}:
+                continue
+            transcripts[session_id] = transcript
+    finally:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+            process.wait(timeout=15)
+        except (ProcessLookupError, subprocess.TimeoutExpired):
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        shutil.rmtree(work, ignore_errors=True)
+    state["bridge_signature"] = signature
+    state["bridge_pending"] = failed
+    return transcripts
+
+
+def run_once(state: dict) -> dict:
+    detached = False
+    try:
+        detached = detach_shared_database()
+    except Exception as exc:
+        log(f"could not detach the shared database: {exc}")
+        state["last_error"] = str(exc)
+        return {"detached": False, "published": 0, "imported": 0}
+
+    url = ensure_service()
+    api = Api(url, service_password())
+    db_path = debug_db_path()
+    if db_path is None:
+        raise RuntimeError("could not resolve the database path")
+    if BRIDGE_DB.exists() and same_file(db_path, BRIDGE_DB):
+        raise RuntimeError("OpenCode is still using the shared database file")
+
+    sessions = api.list_sessions()
+    recover_orphaned_backups(api, {session["id"] for session in sessions})
+    known_ids = db_message_ids(db_path)
+
+    imported = 0
+    deferred = load_deferred()
+    if deferred:
+        try:
+            imported += import_transcripts(api, state, deferred, sessions, "deferred", known_ids)
+            sessions = api.list_sessions()
+        except Exception as exc:
+            log(f"deferred import failed: {exc}")
+            state["last_error"] = str(exc)
+    try:
+        remote = load_remote_transcripts(state)
+        imported += import_transcripts(api, state, remote, sessions, "another machine", known_ids)
+        sessions = api.list_sessions()
+    except Exception as exc:
+        log(f"remote import failed: {exc}")
+        state["last_error"] = str(exc)
+
+    try:
+        bridged = bridge_transcripts(state)
+        imported += import_transcripts(api, state, bridged, sessions, "old shared database", known_ids)
+    except Exception as exc:
+        log(f"bridge import failed: {exc}")
+        state["last_error"] = str(exc)
+
+    published = publish(api, state, db_path)
+    state["last_run"] = int(time.time())
+    state["last_published"] = published
+    state["last_imported"] = imported
+    if published or imported or detached:
+        state.pop("last_error", None)
+    state["host"] = host_id(state)
+    return {"detached": detached, "published": published, "imported": imported}
+
+
+def acquire_lock():
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    handle = LOCK_PATH.open("a")
+    try:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        return None
+    return handle
+
+
+def status(state: dict) -> int:
+    url = service_url()
+    db_path = debug_db_path()
+    published = 0
+    host = host_id(state)
+    folder = SYNC_DIR / host
+    if folder.is_dir():
+        published = len(list(folder.glob("ses_*.json")))
+    print(f"host: {host}")
+    print(f"sync dir: {SYNC_DIR}")
+    print(f"database: {db_path}")
+    print(f"service: {url or 'not running'}")
+    print(f"published files: {published}")
+    last = state.get("last_run")
+    if last:
+        print("last run: " + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(last)))
+    print(f"last published: {state.get('last_published', 0)}")
+    print(f"last imported: {state.get('last_imported', 0)}")
+    if state.get("last_error"):
+        print(f"last error: {state['last_error']}")
+    timer = subprocess.run(
+        ["systemctl", "--user", "is-active", "opencode-session-sync.service"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    print(f"systemd: {timer.stdout.strip() or timer.stderr.strip() or 'unknown'}")
+    return 0
+
+
+def install() -> int:
+    state = load_state()
+    state["host"] = host_id(state)
+    save_state(state)
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=False, timeout=30)
+    subprocess.run(
+        ["systemctl", "--user", "enable", "--now", "opencode-session-sync.service"],
+        check=False,
+        timeout=30,
+    )
+    # The daemon may already be running an older copy. Restart after enable.
+    subprocess.run(
+        ["systemctl", "--user", "restart", "opencode-session-sync.service"],
+        check=False,
+        timeout=30,
+    )
+    print("Session sync is installed and running.")
+    print("On a machine that was using the shared database, quit OpenCode once and open it again.")
+    print("Check with: opencode-session-sync --status")
+    return 0
+
+
+def handle_stop(signum, _frame) -> None:
+    global STOP
+    STOP = True
+    log(f"stopping on signal {signum}")
+
+
+def daemon() -> int:
+    signal.signal(signal.SIGTERM, handle_stop)
+    signal.signal(signal.SIGINT, handle_stop)
+    log("session sync started")
+    while not STOP:
+        lock = acquire_lock()
+        if lock is not None:
+            state = load_state()
+            state["host"] = host_id(state)
+            try:
+                result = run_once(state)
+                save_state(state)
+                if result["published"] or result["imported"]:
+                    log(
+                        f"sync pass published={result['published']} imported={result['imported']}"
+                    )
+            except Exception as exc:
+                log(f"sync pass failed: {exc}")
+                state["last_error"] = str(exc)
+                save_state(state)
+            finally:
+                lock.close()
+        for _ in range(INTERVAL):
+            if STOP:
+                break
+            time.sleep(1)
+    lock = acquire_lock()
+    if lock is not None:
+        state = load_state()
+        try:
+            result = run_once(state)
+            save_state(state)
+            log(f"final flush published={result['published']} imported={result['imported']}")
+        except Exception as exc:
+            log(f"final flush failed: {exc}")
+        finally:
+            lock.close()
+    return 0
+
+
+def main() -> int:
+    args = set(sys.argv[1:])
+    if "-h" in args or "--help" in args:
+        print(__doc__)
+        print("usage: opencode-session-sync [--daemon | --once | --install | --status]")
+        return 0
+    if "--status" in args:
+        return status(load_state())
+    if "--install" in args:
+        return install()
+    if "--daemon" in args:
+        return daemon()
+    lock = acquire_lock()
+    if lock is None:
+        log("another sync is already running")
+        return 0
+    state = load_state()
+    state["host"] = host_id(state)
+    try:
+        result = run_once(state)
+        save_state(state)
+        log(f"sync pass published={result['published']} imported={result['imported']}")
+        print(
+            f"published {result['published']}, imported {result['imported']}"
+        )
+        return 0
+    finally:
+        lock.close()
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        raise SystemExit(130)

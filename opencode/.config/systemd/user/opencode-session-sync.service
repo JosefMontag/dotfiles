@@ -1,0 +1,18 @@
+[Unit]
+Description=Sync OpenCode sessions across machines
+After=default.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/opencode-session-sync --daemon
+Restart=always
+RestartSec=15
+TimeoutStopSec=120
+KillSignal=SIGTERM
+Nice=10
+Environment=PATH=%h/.opencode/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
