@@ -1,5 +1,4 @@
-! Sreen size of things fix
-Xft.dpi: 144
+! Shared Xresources (per-host Xft.dpi and Xcursor.size live in ~/dotfiles/hosts/<host>/Xresources)
 
 ! Make term colorful
 XTerm.termName: xterm-256color
@@ -52,5 +51,4 @@ xterm*VT100.Translations: #override \n\
 ! Cursor
 xterm*cursorColor: #d6d6d6
 Xcursor.theme: Adwaita
-Xcursor.size: 40
 

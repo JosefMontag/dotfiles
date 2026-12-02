@@ -1,14 +1,13 @@
 local capabilities = require("blink.cmp").get_lsp_capabilities()
 
-vim.lsp.config["texlab"] = {
-  cmd = { "texlab" },
+return {
   capabilities = capabilities,
   settings = {
     texlab = {
       build = {
         executable = "latexmk",
         args = { "-pdf", "-interaction=nonstopmode", "-synctex=1", "%f" },
-        onSave = true,
+        onSave = false,
       },
       forwardSearch = {
         executable = "zathura",
@@ -17,10 +16,3 @@ vim.lsp.config["texlab"] = {
     },
   },
 }
-
-vim.api.nvim_create_autocmd("FileType", {
-  pattern = { "tex", "plaintex" },
-  callback = function()
-    vim.lsp.start(vim.lsp.config["texlab"])
-  end,
-})

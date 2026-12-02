@@ -1,0 +1,3 @@
+! dell-office specific DPI & cursor scaling (standard desktop monitor)
+Xft.dpi: 96
+Xcursor.size: 24

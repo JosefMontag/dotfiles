@@ -1,0 +1,17 @@
+#!/bin/sh
+# Smart locker for xautolock: skips locking & prevents DPMS blanking while a fullscreen window is active (e.g. YouTube/movie).
+
+is_fullscreen() {
+  win_id=$(xdotool getactivewindow 2>/dev/null) || return 1
+  xprop -id "$win_id" _NET_WM_STATE 2>/dev/null | grep -q "_NET_WM_STATE_FULLSCREEN"
+}
+
+if is_fullscreen; then
+  while is_fullscreen; do
+    xset s reset 2>/dev/null
+    sleep 60
+  done
+  exit 0
+fi
+
+exec slock

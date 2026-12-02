@@ -45,7 +45,7 @@ vim.keymap.set("n", "<M-S-Down>", "<cmd>split<CR>", { desc = "Horizontal Split" 
 
 -- Clipboard behavior
 map("x", "p", '"_dP')
-map("n", "<leader>r", [[:%s/\<<C-r><C-w>\>/<C-r><C-w>/gI<Left><Left><Left>]])
+map("n", "<leader>sr", [[:%s/\<<C-r><C-w>\>/<C-r><C-w>/gI<Left><Left><Left>]], { desc = "Search/replace word" })
 
 -- Run selected Lua
 _G.run_selected_lua_code = function()

@@ -30,10 +30,10 @@ yazi/.config/yazi/flavors/*
 src/dwm/*.o
 src/dwm/*.obj
 src/dwm/dwm
+src/dwm/config.h
 src/dwmblocks/dwmblocks
+src/dwmblocks/blocks.h
 
 # patch leftovers
 *.orig
 *.rej
-
-lazy-lock.json

@@ -20,12 +20,12 @@
 ;; base layer
 (deflayermap (base)
 
-  ;; caps: esc by default; shift+caps = real capslock toggle
-  caps (fork esc caps (lsft rsft))
+  ;; caps: tap = esc (shift+caps = real capslock), hold = nav layer (zero Ctrl collisions!)
+  caps @cap_nav
 
-  ;; make physical left alt = ctrl and activate ctrl-nav while held
+  ;; physical left alt = pure ctrl, physical left ctrl = alt
   lctl lalt
-  lalt (multi lctl (layer-while-held nav))
+  lalt lctl
 
   ;; ;; Home-row mods
   ;; s (tap-hold 200 200 s lsft)                         ;; s → Shift when held
@@ -40,33 +40,15 @@
 
 
 (defalias
-  cap (fork esc caps (lsft rsft))
-
-  ;; 1. Define the "Text Selection" actions
-  ;; These manually release Left Ctrl (lctl) so the OS sees ONLY Shift + Arrow.
-  ;; We use (multi) to send the sequence essentially at once.
-  sel_h (multi (release-key lctl) lsft left)
-  sel_j (multi (release-key lctl) lsft down)
-  sel_k (multi (release-key lctl) lsft up)
-  sel_l (multi (release-key lctl) lsft right)
-
-  ;; 2. The Smart Fork
-  ;; Logic:
-  ;; - If Shift IS held: Run @sel_h (Release Ctrl, send Shift+Left)
-  ;; - If Shift NOT held: Run (unmod left) (Release Ctrl, send Left)
-  arh (fork (unmod left)  @sel_h  (lsft rsft))
-  arj (fork (unmod down)  @sel_j  (lsft rsft))
-  ark (fork (unmod up)    @sel_k  (lsft rsft))
-  arl (fork (unmod right) @sel_l  (lsft rsft))
-  
-  ;; Optional: Do the same for PgUp/PgDn if you like
-  aru (fork (unmod pgup) (multi (release-key lctl) lsft pgup) (lsft rsft))
-  ari (fork (unmod pgdn) (multi (release-key lctl) lsft pgdn) (lsft rsft))
-  aro (fork (unmod end)  (multi (release-key lctl) lsft end)  (lsft rsft))
+  cap_tap (fork esc caps (lsft rsft))
+  cap_nav (tap-hold-press 180 180 @cap_tap (layer-while-held nav))
 )
 
-;; 3. Update the Nav Layer
+;; Nav layer (active while holding Caps)
+;; Shift + Caps + key = select text | Ctrl (physical LAlt) + Caps + h/l = jump by word
 (deflayermap (nav)
-  h @arh    j @arj    k @ark    l @arl
-  u @aru    i @ari    o @aro
+  h left    j down    k up      l right
+  ; pgup    , pgdn
+  [ home    ] end
+  x del
 )

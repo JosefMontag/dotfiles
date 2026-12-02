@@ -1,0 +1,3 @@
+! lenovo-x1 specific DPI & cursor scaling (2560x1440 panel)
+Xft.dpi: 144
+Xcursor.size: 40

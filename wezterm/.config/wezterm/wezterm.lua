@@ -34,7 +34,7 @@ config.colors = {
 config.mouse_bindings = {
   {
     event = { Up = { streak = 1, button = "Middle" } },
-    action = wezterm.action.PasteFrom("Clipboard"),
+    action = wezterm.action.PasteFrom("PrimarySelection"),
   },
 }
 

@@ -1,13 +1,92 @@
-#!/bin/sh
-# weather.sh — Use wttr.in's geolocation, remove country, and use text icons
+#!/usr/bin/env python3
+"""Compact weather widget for dwmblocks using Open-Meteo + Nerd Font Weather Icons.
+Outputs e.g. ' -4°C' (or ' N/A' on error/offline).
+"""
+import json
+import os
+import time
+import urllib.request
 
-# %l = location, %C = condition TEXT, %t = temperature
-# &m forces metric units
-out="$(curl -s "https://wttr.in/?format=%l:+%C+%t&m")" || exit 0
+LOC_CACHE = "/tmp/dwm_weather_loc.json"
+LOC_TTL = 6 * 3600  # refresh IP geolocation every 6 hours
+FALLBACK_CITY, FALLBACK_LAT, FALLBACK_LON = "CZ", 49.9, 15.0  # Czechia fallback (matches redshift -l 49:15)
 
-# 1. Use sed to remove the ", Country" part
-# 2. Use xargs to trim leading/trailing spaces AND squeeze internal spaces
-clean_out="$(printf "%s" "$out" | sed 's/, [^:]*//' | xargs)"
 
-# Print the cleaned output with a newline
-printf "%s" "$clean_out"
+def get_location():
+    try:
+        if os.path.exists(LOC_CACHE) and (time.time() - os.path.getmtime(LOC_CACHE)) < LOC_TTL:
+            with open(LOC_CACHE) as f:
+                d = json.load(f)
+                if "city" in d:
+                    return str(d["city"]), float(d["lat"]), float(d["lon"])
+    except Exception:
+        pass
+
+    try:
+        req = urllib.request.Request(
+            "http://ip-api.com/json/?fields=status,city,lat,lon",
+            headers={"User-Agent": "dwmblocks-weather"},
+        )
+        with urllib.request.urlopen(req, timeout=4) as r:
+            d = json.loads(r.read())
+            if d.get("status") == "success":
+                city = str(d.get("city") or FALLBACK_CITY)
+                lat, lon = float(d["lat"]), float(d["lon"])
+                try:
+                    with open(LOC_CACHE, "w") as f:
+                        json.dump({"city": city, "lat": lat, "lon": lon}, f)
+                except Exception:
+                    pass
+                return city, lat, lon
+    except Exception:
+        pass
+
+    return FALLBACK_CITY, FALLBACK_LAT, FALLBACK_LON
+
+
+def wmo_icon(code, is_day):
+    # Nerd Font Weather Icons (U+E300..U+E3E3, verified in InconsolataGo Nerd Font)
+    if code == 0:
+        return "\ue30d" if is_day else "\ue32b"  #  clear day /  clear night
+    if code in (1, 2):
+        return "\ue302" if is_day else "\ue37e"  #  partly cloudy day /  night
+    if code == 3:
+        return "\ue33d"  #  overcast
+    if code in (45, 48):
+        return "\ue313"  #  fog
+    if code in (51, 53, 55, 56, 57):
+        return "\ue319"  #  drizzle
+    if code in (61, 63, 65, 80, 81, 82):
+        return "\ue318"  #  rain
+    if code in (66, 67):
+        return "\ue316"  #  freezing rain / rain-mix
+    if code in (71, 73, 75, 77, 85, 86):
+        return "\ue31a"  #  snow
+    if code in (95, 96, 99):
+        return "\ue31d"  #  thunderstorm
+    return "\ue33d"      #  fallback cloud
+
+
+def main():
+    city, lat, lon = get_location()
+    url = (
+        f"https://api.open-meteo.com/v1/forecast"
+        f"?latitude={lat:.4f}&longitude={lon:.4f}"
+        f"&current=temperature_2m,weather_code,is_day"
+    )
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "dwmblocks-weather"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            cur = json.loads(r.read())["current"]
+        temp = round(float(cur["temperature_2m"]))
+        code = int(cur["weather_code"])
+        is_day = bool(cur.get("is_day", 1))
+        icon = wmo_icon(code, is_day)
+        sign = "+" if temp > 0 else ""
+        print(f"{city} {icon} {sign}{temp}°C", end="")
+    except Exception:
+        print("\ue33d N/A", end="")
+
+
+if __name__ == "__main__":
+    main()

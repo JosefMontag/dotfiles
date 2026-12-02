@@ -1,0 +1,7 @@
+# Curated AUR packages powering ~/dotfiles
+# Fresh install (after installing yay-bin):
+#   grep -Ev '^\s*(#|$)' ~/dotfiles/packages-aur.txt | yay -S --needed -
+
+kanata
+backlight_control
+insync

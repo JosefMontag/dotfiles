@@ -27,6 +27,7 @@ require("lazy").setup({
   { import = "plugins.workflow" },
   { import = "plugins.r" },
   { import = "plugins.vimtex" },
+  { import = "plugins.writing" },
   { import = "plugins.lsp" },
   { import = "plugins.treesitter" },
   { import = "plugins.ui" },

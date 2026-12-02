@@ -1,0 +1,54 @@
+#!/bin/sh
+# Arch Linux update reminder for dwmblocks
+# Silent when recently updated; shows a gentle reminder when overdue or many/important updates wait.
+
+LOG="/var/log/pacman.log"
+WARN_DAYS=7
+OVERDUE_DAYS=14
+COUNT_THRESHOLD=60
+
+# Days since last full system upgrade
+last_ts=$(grep "starting full system upgrade" "$LOG" 2>/dev/null | tail -n 1 | sed -n 's/^\[\([^]]*\)\].*/\1/p')
+if [ -n "$last_ts" ]; then
+    last_epoch=$(date -d "$last_ts" +%s 2>/dev/null)
+    now_epoch=$(date +%s)
+    days=$(( (now_epoch - last_epoch) / 86400 ))
+else
+    days=999
+fi
+
+# Check pending official repo updates (safe, read-only)
+updates_list=$(checkupdates 2>/dev/null)
+rc=$?
+
+if [ "$rc" -eq 0 ] && [ -n "$updates_list" ]; then
+    count=$(printf "%s\n" "$updates_list" | wc -l)
+    important=$(printf "%s\n" "$updates_list" | grep -cE '^(linux|linux-lts|linux-zen|systemd|openssl|glibc|openssh|firefox|vivaldi|chromium|mesa|pipewire) ')
+elif [ "$rc" -eq 2 ]; then
+    # Exit code 2 from checkupdates means 0 updates available
+    count=0
+    important=0
+else
+    # Offline or error
+    count=-1
+    important=0
+fi
+
+# Decide whether to display anything
+if [ "$count" -eq 0 ]; then
+    exit 0
+fi
+
+if [ "$count" -lt 0 ]; then
+    # Offline: only remind if genuinely overdue
+    if [ "$days" -ge "$OVERDUE_DAYS" ]; then
+        printf " |   %dd" "$days"
+    fi
+    exit 0
+fi
+
+if [ "$days" -ge "$OVERDUE_DAYS" ]; then
+    printf " |   %d (%dd)" "$count" "$days"
+elif [ "$days" -ge "$WARN_DAYS" ] || [ "$count" -ge "$COUNT_THRESHOLD" ] || { [ "$important" -gt 0 ] && [ "$days" -ge 3 ]; }; then
+    printf " |  %d (%dd)" "$count" "$days"
+fi

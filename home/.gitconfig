@@ -1,0 +1,5 @@
+[user]
+	email = josef.montag@gmail.com
+	name = JosefMontag
+[credential]
+	helper = cache

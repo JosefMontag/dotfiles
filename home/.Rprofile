@@ -8,9 +8,12 @@ options(
   )
 )
 
-# ── Integration Checks (R.nvim / VSCode) ───────────────────────────────────
+# ── Integration Checks (R.nvim / VSCode / Terminal colors) ──────────────────
 if (nzchar(Sys.getenv("RNVIMSERVER"))) options(editor = "nvim")
-if (nzchar(Sys.getenv("RADIAN_VERSION"))) options(crayon.enabled = TRUE)
+if (interactive() && nzchar(Sys.getenv("TERM"))) {
+  options(crayon.enabled = TRUE)
+  suppressMessages(require(colorout, quietly = TRUE))
+}
 
 # ── Auto-Healing Toolchain ─────────────────────────────────────────────────
 if (interactive()) {  # <--- THIS GUARD IS CRITICAL

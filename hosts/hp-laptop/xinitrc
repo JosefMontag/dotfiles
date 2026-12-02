@@ -1,0 +1,6 @@
+# hp-laptop display setup (sourced by ~/.xinitrc)
+if command -v autorandr >/dev/null 2>&1; then
+  autorandr --change --default mobile || true
+else
+  xrandr --output eDP-1 --primary --mode 1920x1080
+fi

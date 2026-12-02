@@ -1,4 +1,2 @@
 #!/bin/sh
-dat=$(date '+%a %b %-d  %H:%M')
-
-printf "%s" "$dat"
+date '+%a %b %-d %H:%M' | tr -d '\n'

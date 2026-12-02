@@ -1,0 +1,63 @@
+# Curated core Arch packages powering ~/dotfiles
+# Fresh install:
+#   grep -Ev '^\s*(#|$)' ~/dotfiles/packages.txt | sudo pacman -S --needed -
+
+# --- X11 / DWM / Display ---
+xorg-server
+xorg-xinit
+xorg-xrandr
+xorg-xrdb
+xorg-xset
+xorg-xprop
+xdotool
+autorandr
+arandr
+picom
+feh
+dunst
+slock
+xautolock
+xss-lock
+redshift
+
+# --- Launcher / Clipboard / Screenshots ---
+rofi
+dmenu
+clipmenu
+xclip
+xsel
+scrot
+
+# --- Audio / Bluetooth / Network ---
+pipewire
+pipewire-pulse
+wireplumber
+pavucontrol
+blueman
+network-manager-applet
+
+# --- Terminal / Shell / CLI ---
+wezterm
+zsh
+fzf
+zoxide
+bat
+lsd
+yazi
+ripgrep
+fd
+git
+pacman-contrib
+xdg-desktop-portal
+xdg-desktop-portal-gtk
+
+# --- Editor / Docs / Research ---
+neovim
+zathura
+zathura-pdf-poppler
+r
+
+# --- Desktop Apps ---
+nautilus
+firefox
+vivaldi

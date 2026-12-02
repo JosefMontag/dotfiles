@@ -1,0 +1,4 @@
+# lenovo-x260 display setup (sourced by ~/.xinitrc)
+if command -v autorandr >/dev/null 2>&1; then
+  autorandr --change || true
+fi

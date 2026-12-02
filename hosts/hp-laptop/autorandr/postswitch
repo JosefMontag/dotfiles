@@ -1,0 +1,77 @@
+#!/bin/sh
+# Runs after every successful profile load.
+# Env: AUTORANDR_CURRENT_PROFILE
+
+WALLPAPER="${HOME}/dotfiles/wallpaper/simple.png"
+[ -f "$WALLPAPER" ] && feh --bg-scale "$WALLPAPER" 2>/dev/null || true
+
+CARD='alsa_card.pci-0000_00_1f.3-platform-skl_hda_dsp_generic'
+PROFILE_EXT='HiFi (HDMI1, HDMI2, HDMI3, Headphones, Mic1, Mic2)'
+PROFILE_SPK='HiFi (HDMI1, HDMI2, HDMI3, Mic1, Mic2, Speaker)'
+SINK_SPK='alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Speaker__sink'
+SINK_HP='alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Headphones__sink'
+
+move_streams() {
+  sink="$1"
+  pactl list short sink-inputs 2>/dev/null | awk '{print $1}' | while read -r id; do
+    [ -n "$id" ] && pactl move-sink-input "$id" "$sink" 2>/dev/null || true
+  done
+}
+
+set_sink() {
+  sink="$1"
+  i=0
+  while [ "$i" -lt 20 ]; do
+    if pactl list short sinks 2>/dev/null | grep -qF "$sink"; then
+      pactl set-default-sink "$sink" 2>/dev/null || true
+      pactl set-sink-mute "$sink" 0 2>/dev/null || true
+      pactl set-sink-volume "$sink" 100% 2>/dev/null || true
+      move_streams "$sink"
+      return 0
+    fi
+    i=$((i + 1))
+    sleep 0.2
+  done
+  return 1
+}
+
+# Pick the HDMI/DP sink whose port is "available" (plugged display with audio)
+find_external_sink() {
+  # Prefer a sink that PipeWire marks available via pactl
+  pactl list sinks 2>/dev/null | awk '
+    /Name:/ { name=$2 }
+    /alsa\.name = / {
+      # alsa.name often holds monitor product, e.g. "LG ULTRAGEAR"
+      gsub(/"/, "", $3); alsa=$3
+    }
+    /availability group: HDMI\/DP/ && / available)/ && name ~ /HDMI/ {
+      print name
+      exit
+    }
+  '
+}
+
+case "${AUTORANDR_CURRENT_PROFILE:-}" in
+  tv-samsung-*|tv-*|lg-ultragear-*|lg-*)
+    pactl set-card-profile "$CARD" "$PROFILE_EXT" 2>/dev/null || true
+    sleep 0.3
+    ext="$(find_external_sink)"
+    if [ -n "$ext" ]; then
+      set_sink "$ext" || true
+    else
+      # fallback: try HDMI1..3 by name
+      for n in HDMI1 HDMI2 HDMI3; do
+        s="alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__${n}__sink"
+        set_sink "$s" && break
+      done
+    fi
+    ;;
+  mobile|default)
+    pactl set-card-profile "$CARD" "$PROFILE_SPK" 2>/dev/null || true
+    sleep 0.3
+    if ! set_sink "$SINK_SPK"; then
+      pactl set-card-profile "$CARD" "$PROFILE_EXT" 2>/dev/null || true
+      set_sink "$SINK_HP" || true
+    fi
+    ;;
+esac

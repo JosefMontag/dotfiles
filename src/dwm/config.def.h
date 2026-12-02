@@ -45,7 +45,10 @@ static const char *const autostart[] = {
   "nautilus", NULL,
   "owncloud", NULL,
   "insync", "start",  NULL,
-  "xidlehook", "--not-when-fullscreen", "--not-when-audio", "--timer", "600", "slock", "", NULL,
+  "pavucontrol", NULL,
+  "wezterm", "start", "--class", "wezterm-main", NULL,
+  "wezterm", "start", "--class", "dwm-cheatsheet", "--", "/home/jm/dotfiles/src/dwm_scripts/cheatsheet", NULL,
+  "xautolock", "-time", "10", "-locker", "/home/jm/dotfiles/src/dwm_scripts/smart-lock", "-detectsleep", NULL,
   "xss-lock", "--transfer-sleep-lock", "--", "slock", NULL,
 	NULL /* terminate */
 };
@@ -59,9 +62,17 @@ static const Rule rules[] = {
 	 *	WM_NAME(STRING) = title
 	 */
 	/* class            instance    title       tags mask  iscentered   isfloating   monitor */
-	{ "Vivaldi",        NULL,       NULL,       0 << 0,    0,           0,           -1 },
-	{ "Nautilus",       NULL,       NULL,       1 << 1,    0,           0,           -1 },
-	{ "Insync",         NULL,       NULL,       1 << 8,    0,           0,           -1 },
+	{ "Vivaldi",              NULL,       NULL,       1 << 0,    0,           0,           -1 },
+	{ "Nautilus",             NULL,       NULL,       1 << 1,    0,           0,           -1 },
+	{ "wezterm-main",         NULL,       NULL,       1 << 7,    0,           0,           -1 },
+	{ "Insync",               NULL,       NULL,       1 << 8,    0,           0,           -1 },
+	{ "pavucontrol",          NULL,       NULL,       1 << 8,    0,           0,           -1 },
+	{ "Arandr",               NULL,       NULL,       1 << 8,    0,           0,           -1 },
+	{ "Blueman-manager",      NULL,       NULL,       1 << 8,    0,           0,           -1 },
+	{ "Nm-connection-editor", NULL,       NULL,       1 << 8,    0,           0,           -1 },
+	{ "Hp-toolbox",           NULL,       NULL,       1 << 8,    0,           0,           -1 },
+	{ "system-config-printer",NULL,       NULL,       1 << 8,    0,           0,           -1 },
+	{ "dwm-cheatsheet",       NULL,       NULL,       1 << 8,    0,           0,           -1 },
 	/*{ "wezterm",        NULL,       NULL,       1 << 3,    0,           0,           -1 },*/
 };
 
@@ -140,8 +151,8 @@ static Key keys[] = {
  	{ MODKEY|ShiftMask,             XK_r,      quit,           {1} }, 
   // Volume, mic, and brightness keys
   { 0, XF86XK_AudioMute,              spawn,          SHCMD("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle; pkill -RTMIN+1 dwmblocks") },
-  { 0, XF86XK_AudioRaiseVolume,       spawn,          SHCMD("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+; pkill -RTMIN+1 dwmblocks") },
-  { 0, XF86XK_AudioLowerVolume,       spawn,          SHCMD("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-; pkill -RTMIN+1 dwmblocks") },
+  { 0, XF86XK_AudioRaiseVolume,       spawn,          SHCMD("wpctl set-mute @DEFAULT_AUDIO_SINK@ 0; wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+; pkill -RTMIN+1 dwmblocks") },
+  { 0, XF86XK_AudioLowerVolume,       spawn,          SHCMD("wpctl set-mute @DEFAULT_AUDIO_SINK@ 0; wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-; pkill -RTMIN+1 dwmblocks") },
   { 0, XF86XK_AudioMicMute,           spawn,          SHCMD("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle; pkill -RTMIN+2 dwmblocks") },
   { 0, XF86XK_MonBrightnessUp,               spawn,          SHCMD("backlight_control +10") },
   { 0, XF86XK_MonBrightnessDown,             spawn,          SHCMD("backlight_control -10") },
@@ -151,8 +162,11 @@ static Key keys[] = {
   { 0, XF86XK_WLAN,                          spawn,          SHCMD("sleep 0.3s;pkill -RTMIN+4 dwmblocks") },
   // Screenshot
   {0, XK_Print,                              spawn,          SHCMD("sleep 0.3s;scrot -s '/tmp/%F_%T_$wx$h.png' -e 'xclip -selection clipboard -target image/png -i $f'") },
+  {ShiftMask, XK_Print,                      spawn,          SHCMD("scrot '/tmp/%F_%T_$wx$h.png' -e 'xclip -selection clipboard -target image/png -i $f'") },
   // Rofi
   {ControlMask,                   XK_space, spawn,          SHCMD("rofi -show drun -kb-cancel") },
+  // Clipboard history (clipmenu via Rofi)
+  {MODKEY,                        XK_v,     spawn,          SHCMD("CM_LAUNCHER=rofi clipmenu -i -p 'Clipboard'") },
 };
 
 /* button definitions */

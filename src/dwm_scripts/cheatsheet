@@ -1,0 +1,50 @@
+#!/bin/sh
+# DWM + Kanata + System shortcuts cheatsheet (always open on tag 9)
+
+B='\033[1m'
+G='\033[1;32m'
+C='\033[1;36m'
+Y='\033[1;33m'
+D='\033[2m'
+R='\033[0m'
+
+render() {
+  clear
+  printf "${G}╔══════════════════════════════════════════════════════════════════════════╗${R}\n"
+  printf "${G}║                  TAHÁK ZKRATEK  (DWM • Kanata • Systém)                  ║${R}\n"
+  printf "${G}╚══════════════════════════════════════════════════════════════════════════╝${R}\n\n"
+
+  printf "${C}▶ DWM — OKNA A TAGY${R}                          ${C}▶ KANATA — NAVIGACE (drž Caps)${R}\n"
+  printf "  ${Y}%-18s${R} %-23s  ${Y}%-16s${R} %s\n" "Mod + 1..9" "Přepnout na tag" "Caps (tap)" "Esc (Shift+Caps = CapsLock)"
+  printf "  ${Y}%-18s${R} %-23s  ${Y}%-16s${R} %s\n" "Mod + Shift + 1..9" "Přesunout okno na tag" "Caps + h/j/k/l" "Šipky ← ↓ ↑ →"
+  printf "  ${Y}%-18s${R} %-23s  ${Y}%-16s${R} %s\n" "Mod + Ctrl + 1..9" "Zobrazit 2 tagy naráz" "Caps + [ / ]" "Home / End"
+  printf "  ${Y}%-18s${R} %-23s  ${Y}%-16s${R} %s\n" "Mod + Tab" "Zpět na předchozí tag" "Caps + ; / ," "PageUp / PageDown"
+  printf "  ${Y}%-18s${R} %-23s  ${Y}%-16s${R} %s\n" "Mod + j / k" "Další / předchozí okno" "Shift + Caps +…" "Výběr textu"
+  printf "  ${Y}%-18s${R} %-23s  ${Y}%-16s${R} %s\n" "Mod + Shift + Ent" "Okno do hlavní pozice" "Caps + x" "Delete (smazat vpravo)"
+  printf "  ${Y}%-18s${R} %-23s  ${Y}%-16s${R} %s\n" "Mod + 0 / Sh+0" "Všechny tagy / sticky" "Ctrl + Caps +…" "Skok po slovech / dok."
+  printf "  ${Y}%-18s${R} %-23s  ${Y}%-16s${R} %s\n" "Ctrl + q" "Zavřít okno" "Levý Ctrl" "Funguje jako Alt"
+  printf "\n"
+
+  printf "${C}▶ DWM — LAYOUTY A ROZMĚRY${R}                    ${C}▶ APLIKACE A SYSTÉM${R}\n"
+  printf "  ${Y}%-18s${R} %-23s  ${Y}%-16s${R} %s\n" "Mod + t / m / c" "Tile / Monocle / Deck" "Ctrl + Space" "Rofi (spouštěč aplikací)"
+  printf "  ${Y}%-18s${R} %-23s  ${Y}%-16s${R} %s\n" "Mod + f / p" "Float / předchozí lay." "Mod + v" "Historie schránky (Rofi)"
+  printf "  ${Y}%-18s${R} %-23s  ${Y}%-16s${R} %s\n" "Mod + Shift + Spc" "Plovoucí okno (toggle)" "Ctrl+Shift+Ent" "Nový terminál (WezTerm)"
+  printf "  ${Y}%-18s${R} %-23s  ${Y}%-16s${R} %s\n" "Mod + h / l" "Šířka master okna" "Ctrl+Shift+Spc" "Přepnout klávesnici (CZ/US)"
+  printf "  ${Y}%-18s${R} %-23s  ${Y}%-16s${R} %s\n" "Mod + Sh + h/l/o" "Výška ve stacku / reset" "Print / Sh+Print" "Screenshot výběr / celá obr."
+  printf "  ${Y}%-18s${R} %-23s  ${Y}%-16s${R} %s\n" "Mod + i / d" "Více / méně master oken" "Mod + Ctrl + Spc" "dmenu_run"
+  printf "  ${Y}%-18s${R} %-23s  ${Y}%-16s${R} %s\n" "Mod + a / b" "Průhlednost / topbar" "Mod + Shift + r" "Restart DWM (bez ztráty oken)"
+  printf "  ${Y}%-18s${R} %-23s  ${Y}%-16s${R} %s\n" "Mod + , / ." "Přepnout monitor (+Sh)" "Mod + Shift + q" "Ukončit DWM"
+  printf "\n"
+
+  printf "${C}▶ DOPORUČENÉ ROZLOŽENÍ TAGŮ${R}\n"
+  printf "  ${B}1${R} Prohlížeč   ${B}2${R} Soubory (Nautilus)   ${B}3${R} nvim / R   ${B}4${R} Antigravity / IDE\n"
+  printf "  ${B}5–7${R} Volné tagy   ${B}8${R} Hlavní terminál   ${B}9${R} Systém (Zvuk, ARandR, Tisk, BT, Insync, Tahák)\n\n"
+  printf "${D}  [r] obnovit zobrazení   •   upravit: ~/dotfiles/src/dwm_scripts/cheatsheet${R}\n"
+}
+
+trap render WINCH
+render
+while true; do
+  IFS= read -r -n1 key 2>/dev/null || sleep 60
+  [ "$key" = "r" ] && exec "$0"
+done

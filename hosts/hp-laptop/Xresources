@@ -1,0 +1,3 @@
+! hp-laptop specific DPI & cursor scaling
+Xft.dpi: 144
+Xcursor.size: 40
