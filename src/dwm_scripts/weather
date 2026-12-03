@@ -1,24 +1,77 @@
 #!/usr/bin/env python3
 """Compact weather widget for dwmblocks using Open-Meteo + Nerd Font Weather Icons.
-Outputs e.g. ' -4°C' (or ' N/A' on error/offline).
+
+Features:
+  - Auto mode: IP geolocation (cached 6h) snapped to nearest known place within 80 km.
+  - Pinned mode: manual override via `--pick` (Rofi dropdown with presets + free-text city search).
+  - Refreshes dwmblocks immediately via `pkill -RTMIN+6 dwmblocks`.
 """
 import json
+import math
 import os
+import subprocess
+import sys
 import time
+import urllib.parse
 import urllib.request
 
 LOC_CACHE = "/tmp/dwm_weather_loc.json"
-LOC_TTL = 6 * 3600  # refresh IP geolocation every 6 hours
-FALLBACK_CITY, FALLBACK_LAT, FALLBACK_LON = "CZ", 49.9, 15.0  # Czechia fallback (matches redshift -l 49:15)
+PIN_FILE = os.path.expanduser("~/.cache/dwm_weather_pin.json")
+LOC_TTL = 6 * 3600
+SNAP_KM = 80.0
+
+PLACES = [
+    ("Velký Beranov", 49.3936, 15.6572),
+    ("Modřany",       50.0053, 14.4075),
+    ("PF UK",         50.0919, 14.4177),
+    ("Bratřinov",     49.8886, 14.3422),
+    ("Brno",          49.1951, 16.6068),
+]
+FALLBACK = PLACES[0]
+
+
+def haversine_km(lat1, lon1, lat2, lon2):
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def snap_place(city, lat, lon):
+    best = None
+    best_d = SNAP_KM
+    for name, plat, plon in PLACES:
+        d = haversine_km(lat, lon, plat, plon)
+        if d < best_d:
+            best_d = d
+            best = (name, plat, plon)
+    return best if best else (city, lat, lon)
+
+
+def get_pinned():
+    try:
+        if os.path.exists(PIN_FILE):
+            with open(PIN_FILE) as f:
+                d = json.load(f)
+                return str(d["city"]), float(d["lat"]), float(d["lon"])
+    except Exception:
+        pass
+    return None
 
 
 def get_location():
+    pinned = get_pinned()
+    if pinned:
+        return pinned
+
     try:
         if os.path.exists(LOC_CACHE) and (time.time() - os.path.getmtime(LOC_CACHE)) < LOC_TTL:
             with open(LOC_CACHE) as f:
                 d = json.load(f)
                 if "city" in d:
-                    return str(d["city"]), float(d["lat"]), float(d["lon"])
+                    return snap_place(str(d["city"]), float(d["lat"]), float(d["lon"]))
     except Exception:
         pass
 
@@ -30,44 +83,95 @@ def get_location():
         with urllib.request.urlopen(req, timeout=4) as r:
             d = json.loads(r.read())
             if d.get("status") == "success":
-                city = str(d.get("city") or FALLBACK_CITY)
+                city = str(d.get("city") or FALLBACK[0])
                 lat, lon = float(d["lat"]), float(d["lon"])
                 try:
                     with open(LOC_CACHE, "w") as f:
                         json.dump({"city": city, "lat": lat, "lon": lon}, f)
                 except Exception:
                     pass
-                return city, lat, lon
+                return snap_place(city, lat, lon)
     except Exception:
         pass
 
-    return FALLBACK_CITY, FALLBACK_LAT, FALLBACK_LON
+    return FALLBACK
+
+
+def geocode_city(query):
+    url = (
+        "https://geocoding-api.open-meteo.com/v1/search"
+        f"?name={urllib.parse.quote(query)}&count=1&language=en&format=json"
+    )
+    req = urllib.request.Request(url, headers={"User-Agent": "dwmblocks-weather"})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        res = json.loads(r.read()).get("results") or []
+    if not res:
+        return None
+    top = res[0]
+    return str(top["name"]), float(top["latitude"]), float(top["longitude"])
+
+
+def pick_rofi():
+    entries = ["Auto (IP + snap)"] + [p[0] for p in PLACES]
+    proc = subprocess.run(
+        ["rofi", "-dmenu", "-i", "-p", "Weather (or type city)"],
+        input="\n".join(entries),
+        text=True,
+        capture_output=True,
+    )
+    choice = proc.stdout.strip()
+    if not choice:
+        return
+
+    os.makedirs(os.path.dirname(PIN_FILE), exist_ok=True)
+    if choice.startswith("Auto"):
+        if os.path.exists(PIN_FILE):
+            os.remove(PIN_FILE)
+        if os.path.exists(LOC_CACHE):
+            os.remove(LOC_CACHE)
+    else:
+        matched = next((p for p in PLACES if p[0].lower() == choice.lower()), None)
+        if not matched:
+            try:
+                matched = geocode_city(choice)
+            except Exception:
+                matched = None
+        if not matched:
+            subprocess.run(["notify-send", "Weather", f"Location not found: {choice}"], check=False)
+            return
+        with open(PIN_FILE, "w") as f:
+            json.dump({"city": matched[0], "lat": matched[1], "lon": matched[2]}, f)
+
+    subprocess.run(["pkill", "-RTMIN+6", "dwmblocks"], check=False)
 
 
 def wmo_icon(code, is_day):
-    # Nerd Font Weather Icons (U+E300..U+E3E3, verified in InconsolataGo Nerd Font)
     if code == 0:
-        return "\ue30d" if is_day else "\ue32b"  #  clear day /  clear night
+        return "\ue30d" if is_day else "\ue32b"  #  / 
     if code in (1, 2):
-        return "\ue302" if is_day else "\ue37e"  #  partly cloudy day /  night
+        return "\ue302" if is_day else "\ue37e"  #  / 
     if code == 3:
-        return "\ue33d"  #  overcast
+        return "\ue33d"  # 
     if code in (45, 48):
-        return "\ue313"  #  fog
+        return "\ue313"  # 
     if code in (51, 53, 55, 56, 57):
-        return "\ue319"  #  drizzle
+        return "\ue319"  # 
     if code in (61, 63, 65, 80, 81, 82):
-        return "\ue318"  #  rain
+        return "\ue318"  # 
     if code in (66, 67):
-        return "\ue316"  #  freezing rain / rain-mix
+        return "\ue316"  # 
     if code in (71, 73, 75, 77, 85, 86):
-        return "\ue31a"  #  snow
+        return "\ue31a"  # 
     if code in (95, 96, 99):
-        return "\ue31d"  #  thunderstorm
-    return "\ue33d"      #  fallback cloud
+        return "\ue31d"  # 
+    return "\ue33d"
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--pick":
+        pick_rofi()
+        return
+
     city, lat, lon = get_location()
     url = (
         f"https://api.open-meteo.com/v1/forecast"

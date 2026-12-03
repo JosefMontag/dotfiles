@@ -3,7 +3,7 @@ static const Block blocks[] = {
 	  /*Icon*/	/*Command*/		               /*Update Interval*/	/*Update Signal*/
     { "",     "~/dotfiles/src/dwm_scripts/clock",               10,   },
     { "",     "~/dotfiles/src/dwm_scripts/updates",             3600,  5 },
-    { " | ",     "~/dotfiles/src/dwm_scripts/weather",             300,   },
+    { " | ",     "~/dotfiles/src/dwm_scripts/weather",             300,   6 },
     { " | ",      "~/dotfiles/src/dwm_scripts/keyboard",            0,     3 },
     { " ",     "~/dotfiles/src/dwm_scripts/volume",              0,     1 },
     { " ",     "~/dotfiles/src/dwm_scripts/microphone",          0,     2 },

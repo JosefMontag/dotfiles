@@ -166,7 +166,7 @@ static Key keys[] = {
   // Rofi
   {ControlMask,                   XK_space, spawn,          SHCMD("rofi -show drun -kb-cancel") },
   // Clipboard history (clipmenu via Rofi)
-  {MODKEY,                        XK_v,     spawn,          SHCMD("CM_LAUNCHER=rofi clipmenu -i -p 'Clipboard'") },
+  {MODKEY,                        XK_v,     spawn,          SHCMD("CM_LAUNCHER=rofi CM_HISTLENGTH=12 clipmenu -i -p 'Clipboard'") },
 };
 
 /* button definitions */
@@ -176,6 +176,7 @@ static Button buttons[] = {
 	{ ClkLtSymbol,          0,              Button1,        setlayout,      {0} },
 	{ ClkLtSymbol,          0,              Button3,        setlayout,      {.v = &layouts[2]} },
 	{ ClkWinTitle,          0,              Button2,        zoom,           {0} },
+	{ ClkStatusText,        0,              Button1,        spawn,          SHCMD("~/dotfiles/src/dwm_scripts/bar-menu") },
 	{ ClkStatusText,        0,              Button2,        spawn,          {.v = termcmd } },
 	{ ClkClientWin,         MODKEY,         Button1,        movemouse,      {0} },
 	{ ClkClientWin,         MODKEY,         Button3,        togglefloating, {0} },

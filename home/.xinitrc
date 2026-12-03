@@ -46,7 +46,9 @@ arandr-indicator &
 # Clipboard history daemon (keeps X11 clipboard + primary alive after closing windows)
 export CM_LAUNCHER=rofi
 export CM_SELECTIONS="clipboard primary"
-export CM_HISTLENGTH=100
+export CM_OWN_CLIPBOARD=1
+export CM_MAX_CLIPS=100
+export CM_HISTLENGTH=12
 export CM_IGNORE_WINDOW="Bitwarden"
 command -v clipmenud >/dev/null 2>&1 && clipmenud &
 

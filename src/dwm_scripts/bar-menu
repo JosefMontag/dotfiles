@@ -1,0 +1,20 @@
+#!/bin/sh
+# Quick Rofi menu bound to left-click on DWM status bar (ClkStatusText, Button1)
+
+choice=$(printf "Weather location...\nReconnect / rescan Wi-Fi\nRefresh updates\n" | rofi -dmenu -i -p "Status Bar")
+
+case "$choice" in
+  "Weather location...")
+    ~/dotfiles/src/dwm_scripts/weather --pick
+    ;;
+  "Reconnect / rescan Wi-Fi")
+    notify-send "Wi-Fi" "Rescanning and reconnecting..."
+    nmcli radio wifi off && sleep 1 && nmcli radio wifi on
+    sleep 2
+    nmcli device wifi rescan 2>/dev/null || true
+    pkill -RTMIN+4 dwmblocks 2>/dev/null || true
+    ;;
+  "Refresh updates")
+    pkill -RTMIN+5 dwmblocks 2>/dev/null || true
+    ;;
+esac
