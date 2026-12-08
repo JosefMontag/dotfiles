@@ -1,0 +1,4 @@
+# Pinned bookmarks locked at the top of GNOME Files (Nautilus) sidebar.
+# Format matches ~/.config/gtk-3.0/bookmarks: <file://URI> [Label]
+file:///home/jm/Downloads Downloads
+file:///home/jm/GD/1RESEARCH 1RESEARCH

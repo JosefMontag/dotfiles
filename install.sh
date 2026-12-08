@@ -32,7 +32,7 @@ if [ ! -d "$HOST_DIR" ]; then
   exit 1
 fi
 
-mkdir -p "$HOME/.config" "$HOME/.config/systemd/user" "$HOME/.local/share/applications"
+mkdir -p "$HOME/.config" "$HOME/.config/gtk-3.0" "$HOME/.config/systemd/user" "$HOME/.local/bin" "$HOME/.local/share/applications"
 echo "$HOST_NAME" > "$HOME/.config/dotfile-host"
 echo "==> Linking dotfiles for host: $HOST_NAME"
 
@@ -57,11 +57,15 @@ for d in kanata nvim rofi wallpaper wezterm yazi zathura; do
 done
 
 # 3. User systemd units
-for u in kanata.service dunst.service.d; do
+for u in kanata.service dunst.service.d nautilus-bookmarks-pin.path nautilus-bookmarks-pin.service; do
   if [ -e "$DOTFILES/systemd/.config/systemd/user/$u" ]; then
     link_item "$DOTFILES/systemd/.config/systemd/user/$u" "$HOME/.config/systemd/user/$u"
   fi
 done
+
+# 3b. Nautilus pinned bookmarks helper
+link_item "$DOTFILES/nautilus/.local/bin/pin-nautilus-bookmarks" "$HOME/.local/bin/pin-nautilus-bookmarks"
+link_item "$DOTFILES/nautilus/.config/gtk-3.0/pinned-bookmarks" "$HOME/.config/gtk-3.0/pinned-bookmarks"
 
 # 4. Desktop entries
 for f in "$DOTFILES"/desktop/.local/share/applications/*.desktop; do

@@ -1,0 +1,7 @@
+[Unit]
+Description=Enforce pinned GTK bookmarks at top of Nautilus sidebar
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/pin-nautilus-bookmarks

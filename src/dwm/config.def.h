@@ -41,6 +41,7 @@ static const char *colors[][3]      = {
 static const char *const autostart[] = {
   "dwmblocks", NULL,
   "vivaldi", NULL,
+  "antigravity", NULL,
   "redshift", "-l", "49:15", NULL,
   "nautilus", NULL,
   "owncloud", NULL,
@@ -64,6 +65,7 @@ static const Rule rules[] = {
 	/* class            instance    title       tags mask  iscentered   isfloating   monitor */
 	{ "Vivaldi",              NULL,       NULL,       1 << 0,    0,           0,           -1 },
 	{ "Nautilus",             NULL,       NULL,       1 << 1,    0,           0,           -1 },
+	{ "Antigravity",          NULL,       NULL,       1 << 3,    0,           0,           -1 },
 	{ "wezterm-main",         NULL,       NULL,       1 << 7,    0,           0,           -1 },
 	{ "Insync",               NULL,       NULL,       1 << 8,    0,           0,           -1 },
 	{ "pavucontrol",          NULL,       NULL,       1 << 8,    0,           0,           -1 },
