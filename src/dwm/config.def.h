@@ -165,6 +165,8 @@ static Key keys[] = {
   // Screenshot
   {0, XK_Print,                              spawn,          SHCMD("sleep 0.3s;scrot -s '/tmp/%F_%T_$wx$h.png' -e 'xclip -selection clipboard -target image/png -i $f'") },
   {ShiftMask, XK_Print,                      spawn,          SHCMD("scrot '/tmp/%F_%T_$wx$h.png' -e 'xclip -selection clipboard -target image/png -i $f'") },
+  // VOXD dictation (physical Alt+Print = Ctrl+Print via kanata)
+  {ControlMask, XK_Print,                    spawn,          SHCMD("voxd --trigger-record") },
   // Rofi
   {ControlMask,                   XK_space, spawn,          SHCMD("rofi -show drun -kb-cancel") },
   // Clipboard history (clipmenu via Rofi)
