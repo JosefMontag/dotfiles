@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Sync Vivaldi UI customizations (menus, shortcuts, toolbars, panels) via dotfiles.
+
+Vivaldi Sync does not synchronize custom context menus, keyboard shortcuts,
+mouse gestures, command chains, toolbars, or panel layout. Copying raw
+Preferences breaks Chromium MACs and leaks sync tokens. This tool exports and
+merges only portable UI settings alongside contextmenu.json.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import difflib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+DEFAULT_PROFILE = Path.home() / ".config" / "vivaldi" / "Default"
+DEFAULT_REPO = Path.home() / "dotfiles" / "vivaldi"
+
+PORTABLE_PATHS = (
+    "vivaldi.actions",
+    "vivaldi.address_bar",
+    "vivaldi.auto_hide",
+    "vivaldi.bookmarks.bar",
+    "vivaldi.chained_commands",
+    "vivaldi.layouts",
+    "vivaldi.menu",
+    "vivaldi.mouse_wheel",
+    "vivaldi.panels",
+    "vivaldi.status_bar",
+    "vivaldi.tabs",
+    "vivaldi.toolbars",
+    "vivaldi.windows",
+)
+
+_MISSING = object()
+
+
+def get_path(data: dict[str, Any], dot_path: str) -> Any:
+    """Return nested dict value for dot_path, or _MISSING if absent."""
+    cur: Any = data
+    for key in dot_path.split("."):
+        if not isinstance(cur, dict) or key not in cur:
+            return _MISSING
+        cur = cur[key]
+    return cur
+
+
+def set_path(data: dict[str, Any], dot_path: str, value: Any) -> None:
+    """Set nested dict value for dot_path, creating intermediate dicts."""
+    cur: dict[str, Any] = data
+    parts = dot_path.split(".")
+    for key in parts[:-1]:
+        nxt = cur.get(key)
+        if not isinstance(nxt, dict):
+            nxt = {}
+            cur[key] = nxt
+        cur = nxt
+    cur[parts[-1]] = value
+
+
+def format_json(obj: Any) -> str:
+    """Serialize JSON deterministically for clean git diffs."""
+    return json.dumps(obj, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def atomic_write(path: Path, text: str) -> None:
+    """Write text atomically via a temporary file in the same directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def load_json(path: Path) -> Any:
+    """Read and parse JSON from path, failing clearly if missing or invalid."""
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing file: {path}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def extract_ui_settings(prefs: dict[str, Any]) -> dict[str, Any]:
+    """Extract only curated portable dot-paths from Preferences."""
+    out: dict[str, Any] = {}
+    for dot_path in PORTABLE_PATHS:
+        val = get_path(prefs, dot_path)
+        if val is not _MISSING:
+            out[dot_path] = val
+    return out
+
+
+def is_vivaldi_running() -> bool:
+    """Return True if any vivaldi-bin process is active."""
+    res = subprocess.run(
+        ["pgrep", "-x", "vivaldi-bin"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    return res.returncode == 0
+
+
+def cmd_export(profile: Path, repo: Path) -> int:
+    prefs = load_json(profile / "Preferences")
+    ui_settings = extract_ui_settings(prefs)
+    repo.mkdir(parents=True, exist_ok=True)
+
+    atomic_write(repo / "ui-settings.json", format_json(ui_settings))
+
+    cm_src = profile / "contextmenu.json"
+    if cm_src.is_file():
+        contextmenu = load_json(cm_src)
+        atomic_write(repo / "contextmenu.json", format_json(contextmenu))
+        cm_msg = "contextmenu.json"
+    else:
+        cm_msg = "contextmenu.json (absent locally, skipped)"
+
+    print(
+        f"Exported {len(ui_settings)} UI preference groups and {cm_msg} -> {repo}"
+    )
+    for k in sorted(ui_settings):
+        print(f"  - {k}")
+
+    tabs_cfg = ui_settings.get("vivaldi.tabs")
+    if isinstance(tabs_cfg, dict) and tabs_cfg.get("visible") is False:
+        print(
+            "WARNING: vivaldi.tabs.visible is false in Preferences "
+            "(check whether Vivaldi exited/crashed in fullscreen before pushing).",
+            file=sys.stderr,
+        )
+    return 0
+
+
+def cmd_diff(profile: Path, repo: Path) -> int:
+    prefs = load_json(profile / "Preferences")
+    local_ui = format_json(extract_ui_settings(prefs)).splitlines(keepends=True)
+
+    repo_ui_path = repo / "ui-settings.json"
+    repo_ui = (
+        format_json(load_json(repo_ui_path)).splitlines(keepends=True)
+        if repo_ui_path.is_file()
+        else []
+    )
+
+    cm_local_path = profile / "contextmenu.json"
+    cm_repo_path = repo / "contextmenu.json"
+    local_cm = (
+        format_json(load_json(cm_local_path)).splitlines(keepends=True)
+        if cm_local_path.is_file()
+        else []
+    )
+    repo_cm = (
+        format_json(load_json(cm_repo_path)).splitlines(keepends=True)
+        if cm_repo_path.is_file()
+        else []
+    )
+
+    diffs = list(
+        difflib.unified_diff(
+            repo_ui,
+            local_ui,
+            fromfile=str(repo_ui_path),
+            tofile=f"{profile / 'Preferences'} (portable keys)",
+        )
+    ) + list(
+        difflib.unified_diff(
+            repo_cm,
+            local_cm,
+            fromfile=str(cm_repo_path),
+            tofile=str(cm_local_path),
+        )
+    )
+
+    if not diffs:
+        print("No differences.")
+    else:
+        sys.stdout.writelines(diffs)
+    return 0
+
+
+def cmd_apply(profile: Path, repo: Path, dry_run: bool) -> int:
+    if not dry_run and is_vivaldi_running():
+        print(
+            "Error: vivaldi-bin is currently running. Close Vivaldi first so it "
+            "does not overwrite Preferences on exit.",
+            file=sys.stderr,
+        )
+        return 1
+
+    repo_ui_path = repo / "ui-settings.json"
+    repo_cm_path = repo / "contextmenu.json"
+    ui_settings = load_json(repo_ui_path)
+    if not isinstance(ui_settings, dict):
+        raise ValueError(f"Expected JSON object in {repo_ui_path}")
+
+    prefs_path = profile / "Preferences"
+    prefs = load_json(prefs_path)
+
+    changed_keys: list[str] = []
+    for dot_path, target_val in sorted(ui_settings.items()):
+        if dot_path not in PORTABLE_PATHS:
+            continue
+        cur_val = get_path(prefs, dot_path)
+        if cur_val != target_val:
+            changed_keys.append(dot_path)
+            if not dry_run:
+                set_path(prefs, dot_path, target_val)
+
+    cm_changed = False
+    cm_local_path = profile / "contextmenu.json"
+    repo_cm_text = None
+    if repo_cm_path.is_file():
+        repo_cm_data = load_json(repo_cm_path)
+        repo_cm_text = format_json(repo_cm_data)
+        if cm_local_path.is_file():
+            local_cm_data = load_json(cm_local_path)
+            cm_changed = local_cm_data != repo_cm_data
+        else:
+            cm_changed = True
+
+    if dry_run:
+        print(f"Dry run against {profile} from {repo}:")
+        print(f"  Preferences keys to update ({len(changed_keys)}):")
+        for k in changed_keys:
+            print(f"    - {k}")
+        print(f"  contextmenu.json differs: {'yes' if cm_changed else 'no'}")
+        return 0
+
+    if not changed_keys and not cm_changed:
+        print("Already up to date; nothing to apply.")
+        return 0
+
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_dir = profile / "ui-sync-backups" / stamp
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    if prefs_path.is_file():
+        shutil.copy2(prefs_path, backup_dir / "Preferences")
+    if cm_local_path.is_file():
+        shutil.copy2(cm_local_path, backup_dir / "contextmenu.json")
+
+    if changed_keys:
+        atomic_write(prefs_path, json.dumps(prefs, separators=(",", ":"), ensure_ascii=False))
+    if cm_changed and repo_cm_text is not None:
+        atomic_write(cm_local_path, repo_cm_text)
+
+    print(f"Applied {len(changed_keys)} preference groups" + (" and contextmenu.json" if cm_changed else "") + f" (backup: {backup_dir}).")
+    for k in changed_keys:
+        print(f"  - {k}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="vivaldi-ui-sync",
+        description="Export, diff, and apply portable Vivaldi UI settings via dotfiles.",
+    )
+    parser.add_argument(
+        "--profile",
+        type=Path,
+        default=DEFAULT_PROFILE,
+        help=f"Vivaldi profile directory (default: {DEFAULT_PROFILE})",
+    )
+    parser.add_argument(
+        "--repo",
+        type=Path,
+        default=DEFAULT_REPO,
+        help=f"Dotfiles Vivaldi directory (default: {DEFAULT_REPO})",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("export", help="Export portable UI settings & contextmenu.json to repo")
+    sub.add_parser("diff", help="Show unified diff between repo and local profile")
+    ap = sub.add_parser("apply", help="Merge repo UI settings & contextmenu.json into local profile")
+    ap.add_argument("--dry-run", action="store_true", help="Report changes without modifying files")
+    return parser
+
+
+def main() -> int:
+    args = build_parser().parse_args()
+    try:
+        if args.command == "export":
+            return cmd_export(args.profile, args.repo)
+        if args.command == "diff":
+            return cmd_diff(args.profile, args.repo)
+        if args.command == "apply":
+            return cmd_apply(args.profile, args.repo, args.dry_run)
+    except (FileNotFoundError, json.JSONDecodeError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

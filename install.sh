@@ -67,6 +67,9 @@ done
 link_item "$DOTFILES/nautilus/.local/bin/pin-nautilus-bookmarks" "$HOME/.local/bin/pin-nautilus-bookmarks"
 link_item "$DOTFILES/nautilus/.config/gtk-3.0/pinned-bookmarks" "$HOME/.config/gtk-3.0/pinned-bookmarks"
 
+# 3c. Vivaldi UI sync helper
+link_item "$DOTFILES/vivaldi/.local/bin/vivaldi-ui-sync" "$HOME/.local/bin/vivaldi-ui-sync"
+
 # 4. Desktop entries
 for f in "$DOTFILES"/desktop/.local/share/applications/*.desktop; do
   [ -f "$f" ] && link_item "$f" "$HOME/.local/share/applications/$(basename "$f")"
